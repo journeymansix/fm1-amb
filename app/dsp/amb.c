@@ -597,9 +597,30 @@ static void pad_retarget(void)                  /* the chord's tones to the four
     en_chord_n = (uint8_t)chord_nt;
 }
 
+/* The bass's note. With Bass oct at 0 it moves to the nearest note of its new pitch class (a tritone: toward
+ * E2, the range's middle), kept in E1..E3, so it walks rather than leaping by up to eleven semitones to stay
+ * in one fixed octave. With Bass oct set, or before it has a note, it takes C2..B2 an octave down or up, as
+ * before. */
+#define BASS_LO 28                              /* E1 */
+#define BASS_HI 52                              /* E3 */
+#define BASS_MID 40                             /* E2 */
 static void bass_to(int pc)
 {
-    int n = 36 + pc % 12 + 12 * par[P_BASSOCT];     /* C2..B2, an octave down or up */
+    int n;
+    pc %= 12;
+    if (par[P_BASSOCT] != 0 || !bass.midi_note) {
+        n = 36 + pc + 12 * par[P_BASSOCT];      /* C2..B2, an octave down or up */
+    } else {
+        int from = bass.midi_note, up;
+        n = from + ((pc - from) % 12 + 12) % 12;   /* at or above */
+        up = n - from;
+        if (up > 6 || (up == 6 && from > BASS_MID))
+            n -= 12;
+        while (n < BASS_LO)
+            n += 12;
+        while (n > BASS_HI)
+            n -= 12;
+    }
     bass.target = (float)n;
     if (en_playing && bass.midi_note != n) {
         midi(0x82, bass.midi_note, 0);
