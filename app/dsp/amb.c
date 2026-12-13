@@ -757,23 +757,49 @@ static void loop_regrow(int l)
 }
 
 /* Imitation: now and then (IMIT_P times Evolve, a pass) a loop takes a short run of slots, notes and rests,
- * from another loop, starting on one of its notes. Slots hold offsets from the chord, so the phrase keeps its
- * shape and sounds in this loop's register, bell and place, and drifts against the original, the loops'
- * lengths being unequal. Density still holds: notes over the count are taken from outside the copy first. */
+ * from another loop, starting on one of its notes, and transposes it up a fifth: a canon at the fifth. The
+ * fifth is diatonic, counted in scale steps (four in a seven-note scale, three in a pentatonic one; in a scale
+ * without a perfect fifth, the step nearest it), so the answer stays in the scale, as a tonal answer does.
+ * Slots hold offsets from the chord, so the phrase keeps its shape and sounds in this loop's register, bell
+ * and place, and drifts against the original, the loops' lengths being unequal. A transposed offset beyond
+ * the range rand_offset makes (two octaves of steps) drops an octave, so copies of copies cannot climb: the
+ * answer is then the fourth below, the same pitch class. Its new notes can clash with the chord; the avoid-
+ * note test, made as each note sounds, treats them as it treats any other. Density still holds: notes over
+ * the count are taken from outside the copy first. */
 #define IMIT_P 0.1f
 #define IMIT_MIN 2
 #define IMIT_MAX 4
 
 static int in_run(int s, int d, int r, int len) { return (s - d + len) % len < r; }
 
+static int fifth_steps(void)                    /* the scale steps nearest a perfect fifth (seven semitones) */
+{
+    int i, best = 0, bd = 99;
+    for (i = 1; i < nsteps; i++) {
+        int dd = steps[i] > 7 ? steps[i] - 7 : 7 - steps[i];
+        if (dd < bd) {
+            bd = dd;
+            best = i;
+        }
+    }
+    return best;
+}
+
 static void loop_imitate(int l, int t)
 {
     int m = (l + 1 + irand(EN_NLOOP - 1)) % EN_NLOOP, lm = EN_LOOP_LEN[m], ll = EN_LOOP_LEN[l];
     int r = IMIT_MIN + irand(IMIT_MAX - IMIT_MIN + 1), s = loop_pick(m), d = irand(ll), k, c;
+    int up = fifth_steps();
     if (s < 0)
         return;                                 /* nothing to imitate */
     for (k = 0; k < r; k++) {
-        loop_note[l][(d + k) % ll] = loop_note[m][(s + k) % lm];
+        int off = loop_note[m][(s + k) % lm];
+        if (off >= 0) {
+            off += up;                          /* up a fifth */
+            while (off >= 2 * nsteps)           /* kept in rand_offset's range: the fourth below */
+                off -= nsteps;
+        }
+        loop_note[l][(d + k) % ll] = (int8_t)off;
         loop_vel[l][(d + k) % ll] = loop_vel[m][(s + k) % lm];
     }
     for (c = loop_count(l); c > t; c--) {       /* Density: prune, sparing the copy while there is a choice */
