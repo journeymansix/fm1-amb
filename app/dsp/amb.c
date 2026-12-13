@@ -783,7 +783,7 @@ static void loop_pass(int l)                    /* the end of a pass: grow, prun
 static const float LOOP_IDX[EN_NLOOP] = {1.0f, 0.55f, 1.5f, 0.8f}, LOOP_DEC[EN_NLOOP] = {1.0f, 1.35f, 0.75f, 1.6f};
 static const int8_t LOOP_RAT[EN_NLOOP] = {0, 0, 1, -1};
 
-static void bell_voice(int l, int n, float vel, int32_t wait)
+static int bell_voice(int l, int n, float vel, int32_t wait)   /* the voice it took */
 {
     int i, best = 0, ri;
     float lo = 9.0f, t60, p;
@@ -819,6 +819,72 @@ static void bell_voice(int l, int n, float vel, int32_t wait)
     v->wait = wait;
     en_loop_glow[l] = 1.0f;
     midi(0x91, (uint32_t)n, (uint32_t)(vel * 110.0f));
+    return best;
+}
+
+/* Avoid notes. A slot holds an offset from the chord, so a note harmless under one chord can clash under the
+ * next; the test is made as each note sounds. A note clashes when it is not in the chord and lies a semitone
+ * above a note that is: the perfect fourth over a major third (F over C or CM7), the minor ninth over a root
+ * (F over Em), the minor sixth over a fifth (C over Em). A clashing note is kept with probability AVOID_KEEP
+ * as a suspension: it sounds, and SUS_STEPS sixteenths later it is let go (SUS_REL) as the chord tone below
+ * it sounds, a little softer. Otherwise that chord tone sounds in its place. The resolution is timed from the
+ * grid, not by a voice's wait, so that MIDI out has it at the right time too. */
+#define AVOID_KEEP 0.35f
+#define SUS_STEPS 4                             /* a quarter note */
+#define SUS_REL 0.25f                           /* seconds: the suspended bell's release */
+static struct {
+    uint8_t left, voice, note;                  /* left: sixteenths to the resolution, 0 none */
+    float vel;
+} sus[EN_NLOOP];
+
+static int chord_has(int pc)
+{
+    int k;
+    for (k = 0; k < chord_nt; k++)
+        if (chord_pcs[k] == pc % 12)
+            return 1;
+    return 0;
+}
+
+static int clashes(int n) { return !chord_has(n % 12) && chord_has((n + 11) % 12); }
+
+static int bell_fold(int n)                     /* into the bells' range, 36..103 */
+{
+    while (n > 103)
+        n -= 12;
+    while (n < 36)
+        n += 12;
+    return n;
+}
+
+static void sus_resolve(int l)
+{
+    int n = sus[l].note, r = n - 1;
+    bell_t *v = &bell[sus[l].voice];
+    if (!clashes(n))                            /* the chord moved under it: no longer a clash, let it ring */
+        return;
+    while (!chord_has(r % 12) && r > n - 3)     /* the chord tone just below (a semitone, unless the chord moved) */
+        r--;
+    if (!chord_has(r % 12))
+        r = n - 1;
+    if (v->on && v->note == n && v->loop == l)  /* still the suspended bell (not taken by another note) */
+        v->adec = fm_expf(-6.9f / (SUS_REL * EN_SR));
+    bell_voice(l, bell_fold(r), sus[l].vel, irand(2600));
+}
+
+static void sus_step(void)                      /* each sixteenth */
+{
+    int l;
+    for (l = 0; l < EN_NLOOP; l++)
+        if (sus[l].left && !--sus[l].left)
+            sus_resolve(l);
+}
+
+static void sus_clear(void)
+{
+    int l;
+    for (l = 0; l < EN_NLOOP; l++)
+        sus[l].left = 0;
 }
 
 static void bell_ring(int l, int slot)
@@ -826,6 +892,16 @@ static void bell_ring(int l, int slot)
     int n = bell_note(l, loop_note[l][slot]);
     float vel = (float)loop_vel[l][slot] * 0.01f;
     int32_t wait = irand(2600);                 /* a human hand: up to 60 ms late */
+    if (clashes(n)) {
+        if (!sus[l].left && frand() < AVOID_KEEP) {   /* kept: a suspension, no octave above it */
+            sus[l].voice = (uint8_t)bell_voice(l, n, vel, wait);
+            sus[l].note = (uint8_t)n;
+            sus[l].vel = vel * 0.8f;
+            sus[l].left = SUS_STEPS;
+            return;
+        }
+        n = bell_fold(n - 1);                   /* the chord tone below in its place */
+    }
     bell_voice(l, n, vel, wait);
     if (n + 12 <= 103 && frand() < 0.08f + 0.12f * fm_maxf(arcm, 0.0f))
         bell_voice(l, n + 12, vel * 0.4f, wait + 300 + irand(2000));   /* now and then, its octave */
@@ -949,6 +1025,7 @@ static void tick(void)
         if (++drum_pos[d] >= EN_DRUM_N[d])
             drum_pos[d] = 0;
     }
+    sus_step();                                 /* suspended bells resolve, before the loops step */
     if ((sixteenth & 3u) == 0u) {               /* the loops step in quarter notes */
         for (l = 0; l < EN_NLOOP; l++) {
             int s = loop_pos[l];
@@ -1306,6 +1383,7 @@ static void regrow(void)                        /* a new piece: fresh loops, hom
     drums_pattern();
     drift_reset();
     change_pending = 0;
+    sus_clear();
 }
 
 static void notes_off(void)
@@ -1326,6 +1404,7 @@ static void quiet(void)
     for (i = 0; i < EN_NPAD; i++)
         pad[i].amp = 0.0f;
     bass.amp = 0.0f;
+    sus_clear();
     notes_off();
 }
 
