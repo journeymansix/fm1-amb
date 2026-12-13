@@ -756,6 +756,37 @@ static void loop_regrow(int l)
     loop_publish(l);
 }
 
+/* Imitation: now and then (IMIT_P times Evolve, a pass) a loop takes a short run of slots, notes and rests,
+ * from another loop, starting on one of its notes. Slots hold offsets from the chord, so the phrase keeps its
+ * shape and sounds in this loop's register, bell and place, and drifts against the original, the loops'
+ * lengths being unequal. Density still holds: notes over the count are taken from outside the copy first. */
+#define IMIT_P 0.1f
+#define IMIT_MIN 2
+#define IMIT_MAX 4
+
+static int in_run(int s, int d, int r, int len) { return (s - d + len) % len < r; }
+
+static void loop_imitate(int l, int t)
+{
+    int m = (l + 1 + irand(EN_NLOOP - 1)) % EN_NLOOP, lm = EN_LOOP_LEN[m], ll = EN_LOOP_LEN[l];
+    int r = IMIT_MIN + irand(IMIT_MAX - IMIT_MIN + 1), s = loop_pick(m), d = irand(ll), k, c;
+    if (s < 0)
+        return;                                 /* nothing to imitate */
+    for (k = 0; k < r; k++) {
+        loop_note[l][(d + k) % ll] = loop_note[m][(s + k) % lm];
+        loop_vel[l][(d + k) % ll] = loop_vel[m][(s + k) % lm];
+    }
+    for (c = loop_count(l); c > t; c--) {       /* Density: prune, sparing the copy while there is a choice */
+        int i, p = irand(ll), q = -1;
+        for (i = 0; i < ll && q < 0; i++, p = (p + 1) % ll)
+            if (loop_note[l][p] >= 0 && !in_run(p, d, r, ll))
+                q = p;
+        if (q < 0 && (q = loop_pick(l)) < 0)
+            break;
+        loop_note[l][q] = -1;
+    }
+}
+
 static void loop_pass(int l)                    /* the end of a pass: grow, prune, evolve */
 {
     int c = loop_count(l), t = loop_target(), s;
@@ -776,6 +807,8 @@ static void loop_pass(int l)                    /* the end of a pass: grow, prun
             }
         }
     }
+    if (frand() < evolve * IMIT_P)
+        loop_imitate(l, t);
     loop_publish(l);
 }
 
