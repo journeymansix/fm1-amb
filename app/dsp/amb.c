@@ -618,13 +618,40 @@ static void drift_reset(void)
     fifth_done = 0;
 }
 
+/* The next chord, in a seven-note scale: a Markov chain, a row for the chord playing (degrees of the mode,
+ * 0 = its root), a column for the next. The rows lean as common-practice root motion does (ii to V, V to I,
+ * IV to I or V, vi to ii or IV, iii to vi), with the tonic always near. The seventh degree's column is
+ * left open because in Dorian, Mixolydian and Aeolian it is the modal bVII; wherever the chord on a degree
+ * is diminished (vii in Ionian, vi in Dorian, #iv in Lydian, v in Phrygian ...), DIM_W thins it instead. */
+static const float MARKOV7[7][7] = {
+    /*  to:  I     ii    iii   IV    V     vi    vii */
+    {0.0f, 2.0f, 1.0f, 3.0f, 3.0f, 2.5f, 1.5f},   /* from I */
+    {1.5f, 0.0f, 0.5f, 1.5f, 4.0f, 1.0f, 1.0f},   /* from ii */
+    {1.0f, 1.0f, 0.0f, 2.5f, 1.0f, 3.5f, 1.0f},   /* from iii */
+    {3.5f, 1.5f, 0.5f, 0.0f, 3.5f, 1.0f, 1.5f},   /* from IV */
+    {4.5f, 0.5f, 1.0f, 1.5f, 0.0f, 2.5f, 1.0f},   /* from V */
+    {1.5f, 3.0f, 1.0f, 3.0f, 2.0f, 0.0f, 1.0f},   /* from vi */
+    {4.0f, 0.5f, 2.0f, 1.0f, 1.0f, 1.5f, 0.0f},   /* from vii */
+};
+#define DIM_W 0.15f                             /* a diminished chord's share of its weight */
+
+static int chord_dim(int d)                     /* the chord on degree d has a diminished fifth */
+{
+    int pcs[4], n = en_chord_tones(pool, par[P_ROOT], d, pcs);
+    return n >= 3 && (pcs[2] - pcs[0] + 12) % 12 == 6;
+}
+
 static void chord_change(void)                  /* to another degree: the near, strong moves first */
 {
-    static const float W7[7] = {4.0f, 2.0f, 1.0f, 3.0f, 3.0f, 3.0f, 0.4f};
     float w[12], sum = 0.0f, r;
     int i;
     for (i = 0; i < nsteps; i++) {
-        w[i] = i == deg ? 0.0f : nsteps == 7 ? W7[i] : i == 0 ? 3.0f : 1.5f;
+        if (i == deg)
+            w[i] = 0.0f;
+        else if (nsteps == 7)
+            w[i] = MARKOV7[deg][i] * (chord_dim(i) ? DIM_W : 1.0f);
+        else
+            w[i] = i == 0 ? 3.0f : 1.5f;       /* other scales: home, or anywhere else alike */
         sum += w[i];
     }
     r = frand() * sum;
