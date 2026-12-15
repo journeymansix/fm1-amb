@@ -642,8 +642,10 @@ static void drift_reset(void)
 /* The next chord, in a seven-note scale: a Markov chain, a row for the chord playing (degrees of the mode,
  * 0 = its root), a column for the next. The rows lean as common-practice root motion does (ii to V, V to I,
  * IV to I or V, vi to ii or IV, iii to vi), with the tonic always near. The seventh degree's column is
- * left open because in Dorian, Mixolydian and Aeolian it is the modal bVII; wherever the chord on a degree
- * is diminished (vii in Ionian, vi in Dorian, #iv in Lydian, v in Phrygian ...), DIM_W thins it instead. */
+ * left open because in Dorian, Mixolydian and Aeolian it is the modal bVII. Where the chord on the seventh
+ * degree is diminished instead (Ionian's vii), VII_DIM_W thins that column, keeping vii near its old share
+ * (about 3% of the time). A diminished chord on another degree (vi in Dorian, #iv in Lydian, v in Phrygian,
+ * ii in Aeolian, iii in Mixolydian) keeps the table's weight: near the share the pieces had before. */
 static const float MARKOV7[7][7] = {
     /*  to:  I     ii    iii   IV    V     vi    vii */
     {0.0f, 2.0f, 1.0f, 3.0f, 3.0f, 2.5f, 1.5f},   /* from I */
@@ -654,7 +656,7 @@ static const float MARKOV7[7][7] = {
     {1.5f, 3.0f, 1.0f, 3.0f, 2.0f, 0.0f, 1.0f},   /* from vi */
     {4.0f, 0.5f, 2.0f, 1.0f, 1.0f, 1.5f, 0.0f},   /* from vii */
 };
-#define DIM_W 0.15f                             /* a diminished chord's share of its weight */
+#define VII_DIM_W 0.25f                         /* a diminished chord on the seventh degree: its share */
 
 static int chord_dim(int d)                     /* the chord on degree d has a diminished fifth */
 {
@@ -670,7 +672,7 @@ static void chord_change(void)                  /* to another degree: the near, 
         if (i == deg)
             w[i] = 0.0f;
         else if (nsteps == 7)
-            w[i] = MARKOV7[deg][i] * (chord_dim(i) ? DIM_W : 1.0f);
+            w[i] = MARKOV7[deg][i] * (i == 6 && chord_dim(i) ? VII_DIM_W : 1.0f);
         else
             w[i] = i == 0 ? 3.0f : 1.5f;       /* other scales: home, or anywhere else alike */
         sum += w[i];
