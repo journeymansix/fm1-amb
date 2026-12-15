@@ -377,6 +377,17 @@ static void mods_step(uint32_t n)
 static float motion;                            /* 0..1: Motion */
 
 /* ---------------------------------------------------------------- pad --- */
+/* The 2/1 mode (EN_TWO_ONE in amb.h: on unless built with -DEN_TWO_ONE=0): Music for Airports' "2/1" taken
+ * literally. Each pad voice holds one pitch of the scale, not of a chord, and breathes on a loop of fixed
+ * length, about half of it silence, so the pitches meet and part as the loops drift in and out of phase;
+ * what sounds together, consonant or not, is left as it falls. At the start of a breath a voice now and then
+ * (TO_MOVE, more with Evolve) steps a scale step or two, so the set changes slowly. There are no chord
+ * changes: Drift does nothing, and Next draws a new set. The bells take any note of the scale. The bass and
+ * the pulse are silent, MIDI out too. */
+#define TO_MOVE 0.06f                           /* a voice's chance, a breath, to step (plus Evolve x 0.25) */
+#define TO_LO 48                                /* the voices' range: C3 */
+#define TO_HI 77                                /* F5 */
+
 /* Breathing voices, as the sung tape loops of Music for Airports' "2/1": each voice swells in, hangs
  * and fades on its own cycle (unequal lengths, set by Swell), taking its note of the chord as it
  * starts, so the chord forms and dissolves rather than sitting there. The timbre: two saws a few
@@ -403,6 +414,15 @@ static float arcm;                              /* the slow arc, -1 sparse .. +1
 
 static float breath(float t)                    /* rise, hang, fall, a short rest */
 {
+    if (EN_TWO_ONE) {                           /* 2/1: a shorter sound, then silence to the loop's end */
+        if (t < 0.15f)
+            return 0.5f - 0.5f * fm_cosf(FM_PI * t * (1.0f / 0.15f));
+        if (t < 0.25f)
+            return 1.0f;
+        if (t < 0.5f)
+            return 0.5f + 0.5f * fm_cosf(FM_PI * (t - 0.25f) * 4.0f);
+        return 0.0f;
+    }
     if (t < 0.4f)
         return 0.5f - 0.5f * fm_cosf(FM_PI * t * 2.5f);
     if (t < 0.55f)
@@ -422,11 +442,21 @@ static void svf_coefs(float *c, float f, float k)
 }
 
 static void midi(uint32_t st, uint32_t d1, uint32_t d2);
+static int to_step(int i);
+static float evolve;                            /* Evolve, 0..1 */
 static void pad_breathe(pad_t *v, int i)        /* a new breath: its length, its strength, its note */
 {
-    float secs = (4.0f + 0.12f * swell) * BREATH[i] * (0.85f + 0.3f * frand());
+    float secs;
+    if (EN_TWO_ONE) {                           /* a tape loop: its length fixed (Swell), its note now and then a step on */
+        secs = (6.0f + 0.15f * swell) * BREATH[i];
+        if (!v->hand && !en_frozen && frand() < TO_MOVE + 0.25f * evolve)   /* held: the set stays */
+            v->target = (float)to_step(i);
+        en_chord[i] = (uint8_t)v->target;
+    } else {
+        secs = (4.0f + 0.12f * swell) * BREATH[i] * (0.85f + 0.3f * frand());
+    }
     v->rate = 32.0f / (secs * EN_SR);
-    v->peak = 0.6f + 0.4f * frand();
+    v->peak = EN_TWO_ONE ? 0.75f + 0.25f * frand() : 0.6f + 0.4f * frand();
     if (en_playing && v->midi_note)
         midi(0x80, v->midi_note, 0);
     v->note = v->target;
@@ -582,10 +612,65 @@ static int bell_note(int l, int off)            /* a loop slot's note, from the 
     return n;
 }
 
+static int scale_note(int n)                    /* n is a note of the scale */
+{
+    return pool >> ((n - par[P_ROOT] + 120) % 12) & 1u;
+}
+
+static int to_taken(int i, int n)               /* another voice holds n, or its pitch class */
+{
+    int k;
+    for (k = 0; k < EN_NPAD; k++)
+        if (k != i && (int)(pad[k].target + 0.5f) % 12 == n % 12)
+            return 1;
+    return 0;
+}
+
+static int to_pick(int i)                       /* a note of the scale in the voices' range, another pitch class */
+{
+    int k, n = TO_LO;
+    for (k = 0; k < 64; k++) {
+        n = TO_LO + irand(TO_HI - TO_LO + 1);
+        if (scale_note(n) && !to_taken(i, n))
+            return n;
+    }
+    while (!scale_note(n))
+        n++;
+    return n;
+}
+
+static int to_step(int i)                       /* a scale step or two up or down from this voice's note */
+{
+    int n = (int)(pad[i].target + 0.5f), dir = frand() < 0.5f ? -1 : 1, steps = 1 + (frand() < 0.35f), k;
+    if (n - 3 < TO_LO)
+        dir = 1;
+    else if (n + 3 > TO_HI)
+        dir = -1;
+    for (k = 0; k < 12 && steps; k++) {
+        n += dir;
+        if (scale_note(n))
+            steps--;
+    }
+    if (n < TO_LO || n > TO_HI || to_taken(i, n))
+        return (int)(pad[i].target + 0.5f);     /* no room: it stays */
+    return n;
+}
+
 static void pad_retarget(void)                  /* the chord's tones to the four voices */
 {
     int from[4], to[4], i;
     chord_nt = en_chord_tones(pool, par[P_ROOT], deg, chord_pcs);
+    if (EN_TWO_ONE) {                           /* 2/1: a new set of pitches, any of the scale */
+        for (i = 0; i < EN_NPAD; i++)
+            pad[i].target = -100.0f;           /* no pitch yet: none taken */
+        for (i = 0; i < EN_NPAD; i++) {
+            pad[i].target = (float)to_pick(i);
+            en_chord[i] = (uint8_t)pad[i].target;
+        }
+        en_chord_root = (uint8_t)par[P_ROOT];
+        en_chord_n = (uint8_t)chord_nt;
+        return;
+    }
     for (i = 0; i < EN_NPAD; i++)
         from[i] = (int)(pad[i].target + 0.5f);
     en_voice_lead(from, chord_pcs, chord_nt, to, 48, 77);
@@ -601,6 +686,10 @@ static void bass_to(int pc)
 {
     int n = 36 + pc % 12 + 12 * par[P_BASSOCT];     /* C2..B2, an octave down or up */
     bass.target = (float)n;
+    if (EN_TWO_ONE) {                           /* 2/1: no bass */
+        bass.midi_note = (uint8_t)n;
+        return;
+    }
     if (en_playing && bass.midi_note != n) {
         midi(0x82, bass.midi_note, 0);
         midi(0x92, (uint32_t)n, 80);
@@ -608,7 +697,7 @@ static void bass_to(int pc)
     bass.midi_note = (uint8_t)n;
 }
 
-static float drift_left, drift_total, evolve;   /* evolve: Evolve, 0..1 */
+static float drift_left, drift_total;
 static uint8_t change_pending, fifth_done;
 
 static void drift_reset(void)
@@ -623,6 +712,12 @@ static void chord_change(void)                  /* to another degree: the near, 
     static const float W7[7] = {4.0f, 2.0f, 1.0f, 3.0f, 3.0f, 3.0f, 0.4f};
     float w[12], sum = 0.0f, r;
     int i;
+    if (EN_TWO_ONE) {                           /* 2/1 (only by Next): a new set of pitches */
+        pad_retarget();
+        pad_handoff();
+        drift_reset();
+        return;
+    }
     for (i = 0; i < nsteps; i++) {
         w[i] = i == deg ? 0.0f : nsteps == 7 ? W7[i] : i == 0 ? 3.0f : 1.5f;
         sum += w[i];
@@ -647,6 +742,8 @@ static void chord_change(void)                  /* to another degree: the near, 
 /* ------------------------------------------------------------- the loops --- */
 static int rand_offset(void)                    /* scale steps above the chord's degree */
 {
+    if (EN_TWO_ONE)                             /* 2/1: any note of the scale, sometimes an octave up */
+        return irand(nsteps) + (frand() < 0.3f ? nsteps : 0);
     if (frand() < 0.72f) {                      /* a chord tone, sometimes an octave up */
         int o = 2 * irand(chord_nt);
         return o + (frand() < 0.3f ? nsteps : 0);
@@ -895,7 +992,7 @@ static void tick(void)
             drums_evolve();
     }
     for (d = 0; d < EN_NDRUM; d++) {
-        if (drum_pat[d] >> drum_pos[d] & 1u && !pulse_rest)
+        if (!EN_TWO_ONE && drum_pat[d] >> drum_pos[d] & 1u && !pulse_rest)
             drum_hit(d, ((drum_pos[d] == 0 ? 0.95f : 0.6f) + 0.25f * frand()) * pa, (int)(sixteenth & 1u));
         en_drum_pos[d] = drum_pos[d];
         if (++drum_pos[d] >= EN_DRUM_N[d])
@@ -1361,7 +1458,8 @@ static void play_start(int from_top)
         }
     if (bass.amp < 1e-4f)
         bass.note = bass.target;
-    midi(0x92, bass.midi_note, 80);
+    if (!EN_TWO_ONE)
+        midi(0x92, bass.midi_note, 80);
     if (!en_ext)
         midi(from_top ? 0xFA : 0xFB, 0, 0);
 }
@@ -1547,7 +1645,7 @@ static void render_pad(uint32_t n)
 static void render_bass(uint32_t n)
 {
     uint32_t j;
-    const float g = bass_vol * 0.42f, tgt = en_playing && !bass.rest ? 1.0f : 0.0f,
+    const float g = bass_vol * 0.42f, tgt = en_playing && !bass.rest && !EN_TWO_ONE ? 1.0f : 0.0f,
                 rate = tgt > 0.0f ? 1.0f / (2.5f * EN_SR) : 1.0f / (4.0f * EN_SR);
     float ph = bass.ph, amp = bass.amp, inc;
     if (amp < 1e-5f && !en_playing) {
@@ -1732,7 +1830,7 @@ static void control(uint32_t n)                 /* once a chunk: the slow things
     pl_decay += ((en_frozen ? 0.9995f : pl_decay_t) - pl_decay) * 0.002f;
     pl_dd2 = fm_clampf(pl_decay + 0.15f, 0.25f, 0.5f);
     rev_in_gain += ((en_frozen ? 0.0f : 1.0f) - rev_in_gain) * 0.01f;
-    if (en_playing && !en_frozen && !change_pending) {
+    if (en_playing && !en_frozen && !change_pending && !EN_TWO_ONE) {
         drift_left -= (float)n;
         if (!fifth_done && drift_left < 0.5f * drift_total) {
             fifth_done = 1;                      /* halfway: the bass may lean on the fifth */

@@ -148,6 +148,23 @@ int main(void)
     CHECK(en_bars / 16u >= 5u, "the grid ran (%u sixteenths)", en_bars);
     CHECK(en_pad_level > 0.5f, "the pad swelled (%f)", (double)en_pad_level);
 
+#if EN_TWO_ONE
+    /* the 2/1 mode: no chord drift; the voices sing notes of the scale; no bass */
+    {
+        int k, i, moved = 0, first[EN_NPAD];
+        en_set(P_DRIFT, 0);
+        en_set(P_EVOLVE, 100);
+        for (i = 0; i < EN_NPAD; i++)
+            first[i] = en_chord[i];
+        for (k = 0; k < 240; k++)
+            run(1.0f);
+        for (i = 0; i < EN_NPAD; i++)
+            moved += en_chord[i] != first[i];
+        CHECK(en_bass_level < 1e-4f, "2/1: the bass sounds: %g", (double)en_bass_level);
+        CHECK(moved >= 1, "2/1: no voice stepped in 4 min at Evolve 100");
+        printf("  2/1: voices that stepped in 4 min at Evolve 100: %d\n", moved);
+    }
+#else
     /* the chord drifts: with Drift at its shortest, a few changes in two minutes */
     {
         int changes = 0, last = en_chord_root * 16 + en_chord[0] % 16, k;
@@ -190,6 +207,7 @@ int main(void)
         CHECK(changes >= 3, "chord changes in 90 s at Drift 0: %d", changes);
         CHECK(!bad_s, "%d voices still off the new chord 2 s after a change", bad_s);
     }
+#endif
 
     /* the loops evolve: with Evolve at 100, the phrases change */
     {
@@ -292,7 +310,9 @@ int main(void)
             }
             zc[k] = (float)z;
         }
-        CHECK(zc[1] > 2.5f * zc[0], "Bell tone 100 not brighter: %.0f vs %.0f", (double)zc[1], (double)zc[0]);
+        /* (2/1: the bells take any note of the scale, so the ratio of zero crossings runs a little lower) */
+        CHECK(zc[1] > (EN_TWO_ONE ? 2.3f : 2.5f) * zc[0], "Bell tone 100 not brighter: %.0f vs %.0f", (double)zc[1],
+              (double)zc[0]);
         CHECK(zc[2] > 1.8f * zc[0], "Bell oct +2 not higher: %.0f vs %.0f", (double)zc[2], (double)zc[0]);
         en_init();
         en_play(1);

@@ -35,6 +35,9 @@
 #define EN_LOOP_MAX 29
 #define EN_NDRUM 3                     /* pulse: thump, closed hat, open hat */
 #define EN_NPAD 4                      /* pad voices */
+#ifndef EN_TWO_ONE
+#define EN_TWO_ONE 1                   /* the 2/1 mode (amb.c): pitches of the scale on fixed loops, no chords */
+#endif
 
 /* modes: pools relative to the root (bit i: root + i semitones) */
 enum { MODE_IONIAN, MODE_DORIAN, MODE_PHRYGIAN, MODE_LYDIAN, MODE_MIXOLYDIAN, MODE_AEOLIAN, MODE_PENT_MAJ,
